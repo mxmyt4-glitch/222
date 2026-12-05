@@ -1,373 +1,179 @@
 
 package ru.parawidget
 
+import android.app.PendingIntent
+import android.appwidget.AppWidgetManager
+import android.appwidget.AppWidgetProvider
+import android.content.ComponentName
 import android.content.Context
-import android.util.Xml
-import org.json.JSONArray
-import org.json.JSONObject
-import org.xmlpull.v1.XmlPullParser
-import java.io.InputStream
-import java.util.zip.ZipInputStream
+import android.content.Intent
+import android.net.Uri
+import android.widget.RemoteViews
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Locale
 
-data class Lesson(
-    val date: String,
-    val time: String,
-    val subject: String,
-    val kind: String,
-    val topic: String,
-    val teacher: String,
-    val room: String
-)
+class ScheduleWidget : AppWidgetProvider() {
 
-object ScheduleStore {
-    private const val PREFS = "schedule_data"
-    private const val KEY = "lessons"
+    companion object {
+        private const val ACTION_REFRESH = "ru.parawidget.REFRESH"
+        private const val ACTION_PREVIOUS = "ru.parawidget.PREVIOUS"
+        private const val ACTION_NEXT = "ru.parawidget.NEXT"
+        private const val ACTION_WEEK = "ru.parawidget.WEEK"
+        private const val PREFS = "widget_state"
+        private const val KEY_DATE = "selected_date"
 
-    fun save(context: Context, lessons: List<Lesson>) {
-        val array = JSONArray()
-        lessons.forEach { lesson ->
-            array.put(
-                JSONObject()
-                    .put("date", lesson.date)
-                    .put("time", lesson.time)
-                    .put("subject", lesson.subject)
-                    .put("kind", lesson.kind)
-                    .put("topic", lesson.topic)
-                    .put("teacher", lesson.teacher)
-                    .put("room", lesson.room)
-            )
+        fun baseDate(): Long {
+            val calendar = Calendar.getInstance()
+            if (calendar.get(Calendar.HOUR_OF_DAY) >= 18) {
+                calendar.add(Calendar.DAY_OF_YEAR, 1)
+            }
+            calendar.set(Calendar.HOUR_OF_DAY, 0)
+            calendar.set(Calendar.MINUTE, 0)
+            calendar.set(Calendar.SECOND, 0)
+            calendar.set(Calendar.MILLISECOND, 0)
+            return calendar.timeInMillis
         }
 
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .edit()
-            .putString(KEY, array.toString())
-            .apply()
-    }
-
-    fun load(context: Context): List<Lesson> {
-        val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getString(KEY, "[]") ?: "[]"
-
-        val array = JSONArray(raw)
-
-        return (0 until array.length()).map { i ->
-            val o = array.getJSONObject(i)
-
-            Lesson(
-                o.optString("date"),
-                o.optString("time"),
-                o.optString("subject"),
-                o.optString("kind"),
-                o.optString("topic"),
-                o.optString("teacher"),
-                o.optString("room")
-            )
+        private fun selectedDate(context: Context): Long {
+            val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            if (!prefs.contains(KEY_DATE)) {
+                val date = baseDate()
+                prefs.edit().putLong(KEY_DATE, date).apply()
+                return date
+            }
+            return prefs.getLong(KEY_DATE, baseDate())
         }
-    }
-}
 
-/**
- * XLSX reader based on the Open XML ZIP format.
- */
-class XlsxScheduleParser(private val input: InputStream) {
+        private fun setSelectedDate(context: Context, date: Long) {
+            val calendar = Calendar.getInstance().apply {
+                timeInMillis = date
+                set(Calendar.HOUR_OF_DAY, 0)
+                set(Calendar.MINUTE, 0)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+            }
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit().putLong(KEY_DATE, calendar.timeInMillis).apply()
+        }
 
-    private val zipEntries = mutableMapOf<String, ByteArray>()
-    private val sharedStrings = mutableListOf<String>()
-
-    fun parse(): List<Lesson> {
-        ZipInputStream(input).use { zip ->
-            while (true) {
-                val entry = zip.nextEntry ?: break
-                if (!entry.isDirectory) {
-                    zipEntries[entry.name] = zip.readBytes()
-                }
+        fun updateAll(context: Context) {
+            val manager = AppWidgetManager.getInstance(context)
+            val ids = manager.getAppWidgetIds(
+                ComponentName(context, ScheduleWidget::class.java)
+            )
+            if (ids.isNotEmpty()) {
+                ids.forEach { updateWidget(context, manager, it) }
+                manager.notifyAppWidgetViewDataChanged(ids, R.id.widget_list)
             }
         }
 
-        zipEntries["xl/sharedStrings.xml"]?.let(::readSharedStrings)
-
-        val sheetPath = findScheduleSheet()
-        val sheetBytes = zipEntries[sheetPath]
-            ?: error("Не найден лист «Расписание (список)»")
-
-        val rows = readRows(sheetBytes)
-        require(rows.isNotEmpty()) { "Лист расписания пуст" }
-
-        val headerIndex = rows.indexOfFirst { row ->
-            row.values.any { it.equals("Дата", true) } &&
-                row.values.any { it.contains("Дисциплина", true) }
+        private fun actionIntent(
+            context: Context,
+            action: String,
+            widgetId: Int,
+            requestCode: Int
+        ): PendingIntent {
+            val intent = Intent(context, ScheduleWidget::class.java).apply {
+                this.action = action
+                putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, widgetId)
+                data = Uri.parse("parawidget://$action/$widgetId")
+            }
+            return PendingIntent.getBroadcast(
+                context,
+                requestCode + widgetId,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
         }
 
-        require(headerIndex >= 0) {
-            "Не найдена строка заголовков (Дата, Дисциплина)"
-        }
-
-        val headers = rows[headerIndex]
-
-        fun col(name: String): Int =
-            headers.entries.firstOrNull {
-                it.value.trim().equals(name, ignoreCase = true)
-            }?.key ?: -1
-
-        val dateCol = col("Дата")
-        val timeCol = col("Время")
-        val groupCol = col("Группа")
-        val subjectCol = col("Дисциплина")
-        val kindCol = col("Вид занятия / форма контроля")
-        val topicCol = col("Тема")
-        val teacherCol = col("Преподаватель")
-        val roomCol = col("Аудитория")
-
-        require(
-            dateCol >= 0 &&
-                timeCol >= 0 &&
-                groupCol >= 0 &&
-                subjectCol >= 0
+        private fun updateWidget(
+            context: Context,
+            manager: AppWidgetManager,
+            widgetId: Int
         ) {
-            "В таблице не хватает обязательных колонок"
-        }
+            val date = selectedDate(context)
+            val calendar = Calendar.getInstance().apply { timeInMillis = date }
+            val dateText = SimpleDateFormat(
+                "EEEE, d MMMM",
+                Locale("ru")
+            ).format(calendar.time).replaceFirstChar { it.uppercaseChar() }
 
-        val allowedTimes = setOf(
-            "09:00 - 10:30",
-            "10:45 - 12:15",
-            "12:30 - 14:00",
-            "16:00 - 17:30"
-        )
+            val views = RemoteViews(context.packageName, R.layout.widget).apply {
+                setTextViewText(R.id.widget_title, "942 (ОТОР) · $dateText")
 
-        val specialLessonRegex = Regex(
-            "зач[её]т|консультац",
-            RegexOption.IGNORE_CASE
-        )
+                val serviceIntent = Intent(context, ScheduleListService::class.java).apply {
+                    putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, widgetId)
+                    putExtra("dateMillis", date)
+                    data = Uri.parse("parawidget://schedule/$widgetId/$date")
+                }
+                setRemoteAdapter(R.id.widget_list, serviceIntent)
+                setEmptyView(R.id.widget_list, R.id.widget_empty)
 
-        val result = mutableListOf<Lesson>()
+                setOnClickPendingIntent(
+                    R.id.widget_previous,
+                    actionIntent(context, ACTION_PREVIOUS, widgetId, 1000)
+                )
+                setOnClickPendingIntent(
+                    R.id.widget_next,
+                    actionIntent(context, ACTION_NEXT, widgetId, 2000)
+                )
+                setOnClickPendingIntent(
+                    R.id.widget_refresh,
+                    actionIntent(context, ACTION_REFRESH, widgetId, 3000)
+                )
 
-        for (row in rows.drop(headerIndex + 1)) {
-
-            fun value(index: Int): String =
-                if (index < 0) "" else row[index].orEmpty().trim()
-
-            val group = value(groupCol)
-            val subject = value(subjectCol)
-            val kind = value(kindCol)
-
-            val time = value(timeCol)
-                .replace('–', '-')
-                .replace(Regex("\\s+"), " ")
-
-            val date = normalizeDate(value(dateCol))
-
-            val isSpecialLesson = specialLessonRegex.containsMatchIn(kind)
-
-            if (!group.contains("942") ||
-                !group.contains("ОТОР", ignoreCase = true)
-            ) continue
-
-            // Обычные строки без дисциплины пропускаем.
-            // Зачёты и консультации сохраняем даже без дисциплины.
-            if (subject.isBlank() && !isSpecialLesson) continue
-
-            if (subject.contains("Самостоятельная работа", ignoreCase = true)) {
-                continue
+                val weekIntent = Intent(context, MainActivity::class.java).apply {
+                    putExtra(MainActivity.EXTRA_SHOW_WEEK, true)
+                    putExtra(MainActivity.EXTRA_DATE, date)
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                }
+                val weekPending = PendingIntent.getActivity(
+                    context,
+                    4000 + widgetId,
+                    weekIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+                setOnClickPendingIntent(R.id.widget_week, weekPending)
             }
 
-            if (time !in allowedTimes) continue
-            if (date.isBlank()) continue
-
-            result += Lesson(
-                date = date,
-                time = time,
-                subject = subject,
-                kind = kind,
-                topic = value(topicCol),
-                teacher = value(teacherCol),
-                room = value(roomCol)
-            )
-        }
-
-        return result.distinctBy {
-            "${it.date}|${it.time}|${it.subject}|${it.kind}|${it.teacher}|${it.room}"
-        }.sortedWith(
-            compareBy<Lesson> { it.date }.thenBy { it.time }
-        )
-    }
-
-    private fun normalizeDate(raw: String): String {
-        val s = raw.trim()
-        if (Regex("\\d{2}\\.\\d{2}\\.\\d{4}").matches(s)) return s
-        return s
-    }
-
-    private fun findScheduleSheet(): String {
-        val workbook = zipEntries["xl/workbook.xml"]
-            ?: error("Некорректный XLSX: нет workbook.xml")
-
-        val rels = zipEntries["xl/_rels/workbook.xml.rels"]
-            ?: error("Некорректный XLSX: нет workbook relationships")
-
-        val relationshipTargets = mutableMapOf<String, String>()
-
-        val relParser = Xml.newPullParser()
-        relParser.setInput(rels.inputStream(), "UTF-8")
-
-        var event = relParser.eventType
-
-        while (event != XmlPullParser.END_DOCUMENT) {
-            if (event == XmlPullParser.START_TAG &&
-                relParser.name.substringAfter(':') == "Relationship"
-            ) {
-                val id = relParser.getAttributeValue(null, "Id")
-                val target = relParser.getAttributeValue(null, "Target")
-
-                if (id != null && target != null) {
-                    val normalized = if (target.startsWith("/")) {
-                        target.removePrefix("/")
-                    } else {
-                        "xl/" + target.removePrefix("./")
-                    }
-
-                    relationshipTargets[id] = normalized
-                }
-            }
-
-            event = relParser.next()
-        }
-
-        val parser = Xml.newPullParser()
-        parser.setInput(workbook.inputStream(), "UTF-8")
-
-        event = parser.eventType
-
-        while (event != XmlPullParser.END_DOCUMENT) {
-            if (event == XmlPullParser.START_TAG &&
-                parser.name.substringAfter(':') == "sheet"
-            ) {
-                val name = parser.getAttributeValue(null, "name")
-
-                val rid = parser.getAttributeValue(
-                    "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
-                    "id"
-                ) ?: (0 until parser.attributeCount)
-                    .firstOrNull {
-                        parser.getAttributeName(it).substringAfter(':') == "id"
-                    }
-                    ?.let { parser.getAttributeValue(it) }
-
-                if (name == "Расписание (список)" && rid != null) {
-                    return relationshipTargets[rid]
-                        ?: error("Не найдена ссылка на лист расписания")
-                }
-            }
-
-            event = parser.next()
-        }
-
-        error("В книге нет листа «Расписание (список)»")
-    }
-
-    private fun readSharedStrings(bytes: ByteArray) {
-        val parser = Xml.newPullParser()
-        parser.setInput(bytes.inputStream(), "UTF-8")
-
-        var current = StringBuilder()
-        var inItem = false
-        var inText = false
-        var event = parser.eventType
-
-        while (event != XmlPullParser.END_DOCUMENT) {
-            if (event == XmlPullParser.START_TAG) {
-                when (parser.name.substringAfter(':')) {
-                    "si" -> {
-                        current = StringBuilder()
-                        inItem = true
-                    }
-
-                    "t" -> if (inItem) inText = true
-                }
-            } else if (event == XmlPullParser.TEXT && inText) {
-                current.append(parser.text)
-            } else if (event == XmlPullParser.END_TAG) {
-                when (parser.name.substringAfter(':')) {
-                    "t" -> inText = false
-
-                    "si" -> {
-                        sharedStrings.add(current.toString())
-                        inItem = false
-                    }
-                }
-            }
-
-            event = parser.next()
+            manager.updateAppWidget(widgetId, views)
         }
     }
 
-    private fun readRows(bytes: ByteArray): List<Map<Int, String>> {
-        val parser = Xml.newPullParser()
-        parser.setInput(bytes.inputStream(), "UTF-8")
-
-        val rows = mutableListOf<Map<Int, String>>()
-        var row = mutableMapOf<Int, String>()
-        var cellRef = ""
-        var cellType = ""
-        var value = StringBuilder()
-        var inValue = false
-        var inInlineText = false
-        var event = parser.eventType
-
-        while (event != XmlPullParser.END_DOCUMENT) {
-            if (event == XmlPullParser.START_TAG) {
-                when (parser.name.substringAfter(':')) {
-                    "row" -> row = mutableMapOf()
-
-                    "c" -> {
-                        cellRef = parser.getAttributeValue(null, "r") ?: ""
-                        cellType = parser.getAttributeValue(null, "t") ?: ""
-                        value = StringBuilder()
-                    }
-
-                    "v" -> inValue = true
-
-                    "t" -> if (cellType == "inlineStr") {
-                        inInlineText = true
-                    }
-                }
-            } else if (event == XmlPullParser.TEXT) {
-                if (inValue || inInlineText) {
-                    value.append(parser.text)
-                }
-            } else if (event == XmlPullParser.END_TAG) {
-                when (parser.name.substringAfter(':')) {
-                    "v" -> inValue = false
-                    "t" -> inInlineText = false
-
-                    "c" -> {
-                        val column = cellRef
-                            .takeWhile { it.isLetter() }
-                            .fold(0) { acc, ch ->
-                                acc * 26 + (ch.uppercaseChar() - 'A' + 1)
-                            } - 1
-
-                        val raw = value.toString()
-
-                        val resolved = if (cellType == "s") {
-                            sharedStrings.getOrNull(
-                                raw.toIntOrNull() ?: -1
-                            ) ?: raw
-                        } else {
-                            raw
-                        }
-
-                        if (column >= 0) {
-                            row[column] = resolved
-                        }
-                    }
-
-                    "row" -> rows.add(row.toMap())
-                }
-            }
-
-            event = parser.next()
+    override fun onUpdate(
+        context: Context,
+        appWidgetManager: AppWidgetManager,
+        appWidgetIds: IntArray
+    ) {
+        if (!context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).contains(KEY_DATE)) {
+            setSelectedDate(context, baseDate())
         }
+        appWidgetIds.forEach { updateWidget(context, appWidgetManager, it) }
+        appWidgetManager.notifyAppWidgetViewDataChanged(appWidgetIds, R.id.widget_list)
+        AlarmPlan.scheduleNext(context)
+    }
 
-        return rows
+    override fun onReceive(context: Context, intent: Intent) {
+        super.onReceive(context, intent)
+
+        when (intent.action) {
+            ACTION_REFRESH -> {
+                setSelectedDate(context, baseDate())
+                updateAll(context)
+            }
+            ACTION_PREVIOUS, ACTION_NEXT -> {
+                val current = selectedDate(context)
+                val calendar = Calendar.getInstance().apply {
+                    timeInMillis = current
+                    add(
+                        Calendar.DAY_OF_YEAR,
+                        if (intent.action == ACTION_NEXT) 1 else -1
+                    )
+                }
+                setSelectedDate(context, calendar.timeInMillis)
+                updateAll(context)
+            }
+        }
     }
 }
