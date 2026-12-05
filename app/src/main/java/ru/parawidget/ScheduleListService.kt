@@ -1,7 +1,6 @@
 
 package ru.parawidget
 
-import android.appwidget.AppWidgetManager
 import android.content.Intent
 import android.widget.RemoteViews
 import android.widget.RemoteViewsService
@@ -10,7 +9,6 @@ import java.util.Calendar
 import java.util.Locale
 
 class ScheduleListService : RemoteViewsService() {
-
     override fun onGetViewFactory(intent: Intent): RemoteViewsFactory {
         return ScheduleFactory(applicationContext, intent)
     }
@@ -18,7 +16,7 @@ class ScheduleListService : RemoteViewsService() {
 
 private data class ScheduleRow(
     val header: Boolean,
-    val title: String,
+    val title: String = "",
     val time: String = "",
     val subject: String = "",
     val teacher: String = "",
@@ -32,19 +30,14 @@ private class ScheduleFactory(
 
     private val rows = mutableListOf<ScheduleRow>()
 
-    override fun onCreate() {
-        loadRows()
-    }
-
-    override fun onDataSetChanged() {
-        loadRows()
-    }
-
-    override fun onDestroy() {
-        rows.clear()
-    }
-
+    override fun onCreate() = loadRows()
+    override fun onDataSetChanged() = loadRows()
+    override fun onDestroy() = rows.clear()
     override fun getCount() = rows.size
+    override fun getLoadingView(): RemoteViews? = null
+    override fun getViewTypeCount() = 2
+    override fun getItemId(position: Int) = position.toLong()
+    override fun hasStableIds() = true
 
     override fun getViewAt(position: Int): RemoteViews? {
         val row = rows.getOrNull(position) ?: return null
@@ -63,91 +56,44 @@ private class ScheduleFactory(
         }
     }
 
-    override fun getLoadingView(): RemoteViews? = null
-
-    override fun getViewTypeCount() = 2
-
-    override fun getItemId(position: Int) = position.toLong()
-
-    override fun hasStableIds() = true
-
     private fun loadRows() {
         rows.clear()
 
-        val offset = intent.getIntExtra("offset", 0)
-        val week = intent.getBooleanExtra("week", false)
+        val dateMillis = intent.getLongExtra("dateMillis", ScheduleWidget.baseDate())
+        val calendar = Calendar.getInstance().apply { timeInMillis = dateMillis }
 
-        val base = Calendar.getInstance().apply {
-            if (get(Calendar.HOUR_OF_DAY) >= 18) add(Calendar.DAY_OF_YEAR, 1)
-            add(Calendar.DAY_OF_YEAR, offset)
-        }
+        val date = SimpleDateFormat("dd.MM.yyyy", Locale.getDefault())
+            .format(calendar.time)
 
         val lessons = ScheduleStore.load(context)
-        val dateFormat = SimpleDateFormat("dd.MM.yyyy", Locale.getDefault())
-        val titleFormat = SimpleDateFormat("EEEE, d MMMM", Locale("ru"))
+            .filter { it.date == date }
+            .sortedBy { it.time }
 
-        if (!week) {
-            val date = dateFormat.format(base.time)
-            val dayLessons = lessons.filter { it.date == date }.sortedBy { it.time }
-
-            if (dayLessons.isEmpty()) {
-                rows.add(ScheduleRow(false, "", "", "Ничего нет"))
-                return
-            }
-
-            dayLessons.forEach { addLesson(it) }
+        if (lessons.isEmpty()) {
+            rows.add(ScheduleRow(false, subject = "Ничего нет"))
             return
         }
 
-        val monday = base.clone() as Calendar
-        monday.firstDayOfWeek = Calendar.MONDAY
-        val dayOfWeek = monday.get(Calendar.DAY_OF_WEEK)
-        val difference = (dayOfWeek - Calendar.MONDAY + 7) % 7
-        monday.add(Calendar.DAY_OF_YEAR, -difference)
-
-        repeat(7) {
-            val date = dateFormat.format(monday.time)
-            val dayTitle = titleFormat.format(monday.time)
-                .replaceFirstChar { it.uppercaseChar() }
-
-            rows.add(ScheduleRow(true, dayTitle))
-
-            val dayLessons = lessons.filter { it.date == date }.sortedBy { it.time }
-
-            if (dayLessons.isEmpty()) {
-                rows.add(ScheduleRow(false, "", "", "Ничего нет"))
-            } else {
-                dayLessons.forEach { addLesson(it) }
-            }
-
-            monday.add(Calendar.DAY_OF_YEAR, 1)
-        }
-    }
-
-    private fun addLesson(lesson: Lesson) {
-        rows.add(
-            ScheduleRow(
-                header = false,
-                title = "",
-                time = lesson.time,
-                subject = abbreviate(lesson.subject),
-                teacher = lesson.teacher.replace("\n", ", "),
-                room = lesson.room.replace("\n", ", ")
+        lessons.forEach { lesson ->
+            rows.add(
+                ScheduleRow(
+                    header = false,
+                    time = lesson.time,
+                    subject = abbreviate(lesson.subject),
+                    teacher = lesson.teacher.replace("\n", ", "),
+                    room = lesson.room.replace("\n", ", ")
+                )
             )
-        )
+        }
     }
 
     private fun abbreviate(value: String): String {
         val words = value.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
-
         if (words.size < 4) return value
 
-        return words.joinToString("") { word ->
-            if (word.equals("и", ignoreCase = true)) {
-                "и"
-            } else {
-                word.first().uppercaseChar().toString()
-            }
+        return words.joinToString("") {
+            if (it.equals("и", ignoreCase = true)) "и"
+            else it.first().uppercaseChar().toString()
         }
     }
 }
