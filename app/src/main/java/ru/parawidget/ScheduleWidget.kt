@@ -15,7 +15,11 @@ import java.util.Locale
 
 class ScheduleWidget : AppWidgetProvider() {
 
-    override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
+    override fun onUpdate(
+        context: Context,
+        manager: AppWidgetManager,
+        ids: IntArray
+    ) {
         ids.forEach { updateOne(context, manager, it) }
     }
 
@@ -28,10 +32,15 @@ class ScheduleWidget : AppWidgetProvider() {
         )
 
         when (intent.action) {
+
             ACTION_REFRESH -> {
                 if (id != AppWidgetManager.INVALID_APPWIDGET_ID) {
                     resetDate(context, id)
-                    updateOne(context, AppWidgetManager.getInstance(context), id)
+                    updateOne(
+                        context,
+                        AppWidgetManager.getInstance(context),
+                        id
+                    )
                 } else {
                     updateAll(context)
                 }
@@ -40,40 +49,35 @@ class ScheduleWidget : AppWidgetProvider() {
             ACTION_PREVIOUS, ACTION_NEXT -> {
                 if (id == AppWidgetManager.INVALID_APPWIDGET_ID) return
 
-                val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 val date = getSelectedDate(context, id)
 
                 val calendar = Calendar.getInstance().apply {
                     timeInMillis = date
-                    add(Calendar.DAY_OF_YEAR, if (intent.action == ACTION_NEXT) 1 else -1)
+                    add(
+                        Calendar.DAY_OF_YEAR,
+                        if (intent.action == ACTION_NEXT) 1 else -1
+                    )
                 }
 
-                prefs.edit()
+                context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                    .edit()
                     .putLong("date_$id", startOfDay(calendar))
                     .apply()
 
-                updateOne(context, AppWidgetManager.getInstance(context), id)
-            }
-
-            ACTION_WEEK -> {
-                if (id == AppWidgetManager.INVALID_APPWIDGET_ID) return
-
-                val open = Intent(context, MainActivity::class.java).apply {
-                    putExtra(MainActivity.EXTRA_SHOW_WEEK, true)
-                    putExtra(MainActivity.EXTRA_DATE, getSelectedDate(context, id))
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                }
-
-                context.startActivity(open)
+                updateOne(
+                    context,
+                    AppWidgetManager.getInstance(context),
+                    id
+                )
             }
         }
     }
 
     companion object {
+
         const val ACTION_REFRESH = "ru.parawidget.REFRESH"
         const val ACTION_PREVIOUS = "ru.parawidget.PREVIOUS"
         const val ACTION_NEXT = "ru.parawidget.NEXT"
-        const val ACTION_WEEK = "ru.parawidget.WEEK"
 
         private const val PREFS = "widget_state"
 
@@ -88,24 +92,40 @@ class ScheduleWidget : AppWidgetProvider() {
 
         fun baseDate(): Long {
             val calendar = Calendar.getInstance()
+
             if (calendar.get(Calendar.HOUR_OF_DAY) >= 18) {
                 calendar.add(Calendar.DAY_OF_YEAR, 1)
             }
+
             return startOfDay(calendar)
         }
 
-        fun getSelectedDate(context: Context, widgetId: Int): Long {
-            val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        fun getSelectedDate(
+            context: Context,
+            widgetId: Int
+        ): Long {
+            val prefs = context.getSharedPreferences(
+                PREFS,
+                Context.MODE_PRIVATE
+            )
+
             val stored = prefs.getLong("date_$widgetId", -1L)
 
             if (stored > 0L) return stored
 
             val initial = baseDate()
-            prefs.edit().putLong("date_$widgetId", initial).apply()
+
+            prefs.edit()
+                .putLong("date_$widgetId", initial)
+                .apply()
+
             return initial
         }
 
-        private fun resetDate(context: Context, widgetId: Int) {
+        private fun resetDate(
+            context: Context,
+            widgetId: Int
+        ) {
             context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 .edit()
                 .putLong("date_$widgetId", baseDate())
@@ -114,7 +134,11 @@ class ScheduleWidget : AppWidgetProvider() {
 
         fun updateAll(context: Context) {
             val manager = AppWidgetManager.getInstance(context)
-            val component = ComponentName(context, ScheduleWidget::class.java)
+
+            val component = ComponentName(
+                context,
+                ScheduleWidget::class.java
+            )
 
             manager.getAppWidgetIds(component).forEach { id ->
                 resetDate(context, id)
@@ -130,6 +154,7 @@ class ScheduleWidget : AppWidgetProvider() {
             widgetId: Int
         ) {
             val dateMillis = getSelectedDate(context, widgetId)
+
             val calendar = Calendar.getInstance().apply {
                 timeInMillis = dateMillis
             }
@@ -137,62 +162,139 @@ class ScheduleWidget : AppWidgetProvider() {
             val dateText = SimpleDateFormat(
                 "EEEE, d MMMM",
                 Locale("ru")
-            ).format(calendar.time).replaceFirstChar { it.uppercaseChar() }
+            ).format(calendar.time)
+                .replaceFirstChar { it.uppercaseChar() }
 
-            val views = RemoteViews(context.packageName, R.layout.widget)
+            val views = RemoteViews(
+                context.packageName,
+                R.layout.widget
+            )
 
             views.setTextViewText(
                 R.id.widget_title,
                 "942 (ОТОР) · $dateText"
             )
 
-            val serviceIntent = Intent(context, ScheduleListService::class.java).apply {
-                putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, widgetId)
+            // Список занятий выбранной календарной даты
+            val serviceIntent = Intent(
+                context,
+                ScheduleListService::class.java
+            ).apply {
+                putExtra(
+                    AppWidgetManager.EXTRA_APPWIDGET_ID,
+                    widgetId
+                )
                 putExtra("dateMillis", dateMillis)
-                data = Uri.parse(toUri(Intent.URI_INTENT_SCHEME))
+
+                data = Uri.parse(
+                    toUri(Intent.URI_INTENT_SCHEME)
+                )
             }
 
-            views.setRemoteAdapter(R.id.widget_list, serviceIntent)
-            views.setEmptyView(R.id.widget_list, R.id.widget_empty)
+            views.setRemoteAdapter(
+                R.id.widget_list,
+                serviceIntent
+            )
 
-            fun setButton(viewId: Int, action: String) {
-                val buttonIntent = Intent(context, ScheduleWidget::class.java).apply {
+            views.setEmptyView(
+                R.id.widget_list,
+                R.id.widget_empty
+            )
+
+            // Кнопки переключения и обновления
+            fun setBroadcastButton(
+                viewId: Int,
+                action: String
+            ) {
+                val buttonIntent = Intent(
+                    context,
+                    ScheduleWidget::class.java
+                ).apply {
                     this.action = action
-                    putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, widgetId)
-                    data = Uri.parse("parawidget://$action/$widgetId")
+
+                    putExtra(
+                        AppWidgetManager.EXTRA_APPWIDGET_ID,
+                        widgetId
+                    )
+
+                    data = Uri.parse(
+                        "parawidget://$action/$widgetId"
+                    )
                 }
 
-                val pending = PendingIntent.getBroadcast(
+                val pendingIntent = PendingIntent.getBroadcast(
                     context,
                     widgetId * 100 + viewId,
                     buttonIntent,
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                    PendingIntent.FLAG_UPDATE_CURRENT or
+                        PendingIntent.FLAG_IMMUTABLE
                 )
 
-                views.setOnClickPendingIntent(viewId, pending)
+                views.setOnClickPendingIntent(
+                    viewId,
+                    pendingIntent
+                )
             }
 
-            setButton(R.id.widget_previous, ACTION_PREVIOUS)
-            setButton(R.id.widget_next, ACTION_NEXT)
-            setButton(R.id.widget_refresh, ACTION_REFRESH)
+            setBroadcastButton(
+                R.id.widget_previous,
+                ACTION_PREVIOUS
+            )
 
-            val weekIntent = Intent(context, ScheduleWidget::class.java).apply {
-                action = ACTION_WEEK
-                putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, widgetId)
-                data = Uri.parse("parawidget://week/$widgetId")
+            setBroadcastButton(
+                R.id.widget_next,
+                ACTION_NEXT
+            )
+
+            setBroadcastButton(
+                R.id.widget_refresh,
+                ACTION_REFRESH
+            )
+
+            // Кнопка «Нед» напрямую открывает MainActivity
+            val weekIntent = Intent(
+                context,
+                MainActivity::class.java
+            ).apply {
+                putExtra(
+                    MainActivity.EXTRA_SHOW_WEEK,
+                    true
+                )
+
+                putExtra(
+                    MainActivity.EXTRA_DATE,
+                    dateMillis
+                )
+
+                addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_CLEAR_TOP
+                )
+
+                data = Uri.parse(
+                    "parawidget://week/$widgetId"
+                )
             }
 
-            val weekPending = PendingIntent.getBroadcast(
+            val weekPendingIntent = PendingIntent.getActivity(
                 context,
                 widgetId * 100 + R.id.widget_week,
                 weekIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                PendingIntent.FLAG_UPDATE_CURRENT or
+                    PendingIntent.FLAG_IMMUTABLE
             )
 
-            views.setOnClickPendingIntent(R.id.widget_week, weekPending)
+            views.setOnClickPendingIntent(
+                R.id.widget_week,
+                weekPendingIntent
+            )
 
             manager.updateAppWidget(widgetId, views)
-            manager.notifyAppWidgetViewDataChanged(widgetId, R.id.widget_list)
+
+            manager.notifyAppWidgetViewDataChanged(
+                widgetId,
+                R.id.widget_list
+            )
         }
     }
 }
